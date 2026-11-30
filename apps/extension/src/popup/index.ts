@@ -1,4 +1,6 @@
 import { getServerUrl, setServerUrl, getWebAppUrl, setWebAppUrl, isServerConfigured } from "../shared/config";
+import { MAX_FILE_SIZE_BYTES } from "@flowbridge/protocol";
+import { clearTransferFile, stageTransferFile } from "../shared/transferFile";
 import QRCode from "qrcode";
 
 interface RuntimeState {
@@ -72,9 +74,20 @@ function render(state: RuntimeState) {
       const input = e.target as HTMLInputElement;
       const file = input.files?.[0];
       if (!file) return;
-      const buf = await file.arrayBuffer();
-      await callOffscreen({ type: "send-file", fileBuffer: buf, fileName: file.name, fileType: file.type });
       input.value = "";
+      if (file.size > MAX_FILE_SIZE_BYTES) {
+        window.alert("Files must be 1 GB or smaller.");
+        return;
+      }
+      const transferId = crypto.randomUUID();
+      try {
+        await stageTransferFile(transferId, file);
+        await callOffscreen({ type: "send-file", stagedFileId: transferId });
+      } catch (error) {
+        window.alert(error instanceof Error ? error.message : "Could not start the file transfer.");
+      } finally {
+        await clearTransferFile(transferId).catch(() => {});
+      }
     });
     return;
   }

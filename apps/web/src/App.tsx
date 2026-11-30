@@ -4,6 +4,7 @@ import { FlowConnection } from "@flowbridge/protocol";
 import { getDevice } from "./lib/device";
 import { ClipboardWatcher } from "./lib/clipboard";
 import { useTransferManager } from "./lib/useTransferManager";
+import { MAX_FILE_SIZE_BYTES } from "@flowbridge/protocol";
 import { generateQrDataUrl, buildPairDeepLink, startQrScanner, type ScannerHandle } from "./lib/qr";
 import { buildFileTree, type FileTreeResult } from "./lib/fileTree";
 import { FileTree } from "./components/FileTree";
@@ -244,10 +245,15 @@ export default function App() {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = "";
-    sendFile(file);
-
     setFilePreviewError(null);
     setFilePreview(null);
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      setFilePreviewError("Files must be 1 GB or smaller.");
+      return;
+    }
+    sendFile(file).catch((err: unknown) => {
+      setFilePreviewError(err instanceof Error ? err.message : "File transfer could not be started.");
+    });
     buildFileTree(file, file.name)
       .then((tree) => setFilePreview({ name: file.name, size: file.size, tree }))
       .catch(() => setFilePreviewError("Couldn't read this file's contents (it may not be a valid zip)."));

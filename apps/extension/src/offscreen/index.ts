@@ -12,6 +12,7 @@ import {
 import { getDevice } from "../shared/device";
 import { getServerUrl } from "../shared/config";
 import { storageGet, storageRemove, storageSet } from "../shared/storage";
+import { clearTransferFile, takeTransferFile } from "../shared/transferFile";
 import { POLL_INTERVAL_MS, readClipboard, writeClipboard } from "./clipboard";
 
 /**
@@ -134,7 +135,7 @@ receiver.onTextComplete = async (text, meta) => {
 };
 
 receiver.onFileComplete = (bytes, meta) => {
-  const blob = new Blob([bytes.slice().buffer], { type: meta.mimeType || "application/octet-stream" });
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: meta.mimeType || "application/octet-stream" });
   fileBlobs.set(meta.transferId, blob);
   state.receivedFiles.unshift({
     transferId: meta.transferId,
@@ -304,10 +305,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
       case "send-file": {
         const device = await getDevice();
-        // ArrayBuffer (not Blob) is used for the popup->offscreen hop:
-        // ArrayBuffer structured-clones reliably across
-        // chrome.runtime.sendMessage in all supported Chrome/Edge versions.
-        const blob = new Blob([message.fileBuffer as ArrayBuffer]);
+        const stagedFileId = message.stagedFileId as string;
+        const blob = await takeTransferFile(stagedFileId);
+        if (!blob) {
+          sendResponse({ ok: false, error: "The selected file is no longer available. Please select it again." });
+          break;
+        }
+        await clearTransferFile(stagedFileId);
         const transferId = crypto.randomUUID();
         upsertTransfer({
           transferId,
@@ -318,7 +322,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           status: "in-progress",
         });
         broadcastState();
-        const namedBlob = Object.assign(blob, { name: message.fileName, type: message.fileType });
+        const namedBlob = Object.assign(blob, { name: (blob as File).name ?? "file.bin" });
         await sender.sendFile(namedBlob, device.deviceId, (m) => conn.send(m), undefined, (sent, total) => {
           upsertTransfer({
             transferId,

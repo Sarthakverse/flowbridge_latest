@@ -77,7 +77,7 @@ export function useTransferManager(
     };
 
     receiver.onFileComplete = (bytes, meta) => {
-      const blob = new Blob([bytes.slice().buffer], { type: meta.mimeType || "application/octet-stream" });
+      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: meta.mimeType || "application/octet-stream" });
       setReceivedFiles((prev) => [
         { transferId: meta.transferId, fileName: meta.fileName, mimeType: meta.mimeType, blob, receivedAt: Date.now() },
         ...prev,

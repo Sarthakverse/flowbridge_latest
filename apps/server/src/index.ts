@@ -246,6 +246,8 @@ wss.on("connection", (ws, req) => {
     if (state?.code && state.device) {
       const room = store.getRoom(state.code);
       if (room) {
+        const wasCurrentSocket = store.removeSocketIfCurrent(room, state.device.deviceId, ws);
+        if (!wasCurrentSocket) return;
         const other = store.otherSocket(room, state.device.deviceId);
         if (other) {
           send(other, {
@@ -256,7 +258,6 @@ wss.on("connection", (ws, req) => {
             sessionId: room.code,
           });
         }
-        store.removeSocket(room, state.device.deviceId);
       }
     }
   });

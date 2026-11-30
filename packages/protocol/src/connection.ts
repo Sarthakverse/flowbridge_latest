@@ -175,7 +175,28 @@ export class FlowConnection {
    * the message is queued (not dropped) and replayed automatically as soon
    * as we're back to "connected" — see flushOutbox().
    */
-  send(msg: FlowMessage): void {
+  async send(msg: FlowMessage): Promise<void> {
+    // Keep browser-managed transport queues bounded. A 1 GB file contains
+    // tens of thousands of chunks; pushing them synchronously can allocate
+    // gigabytes of queued JSON and cause mobile tabs to be killed.
+    const highWaterMark = 4 * 1024 * 1024;
+    while (!this.manuallyClosed) {
+      const dcOpen = !!this.dc && this.dc.readyState === "open";
+      const wsOpen = !!this.ws && this.ws.readyState === WebSocket.OPEN;
+      if ((!dcOpen && !wsOpen) || this.transport === "none") {
+        // Pause the file producer through reconnects. It resumes from the
+        // next chunk after either P2P or relay is live, keeping memory bounded.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        continue;
+      }
+      if (dcOpen) {
+        if (this.dc!.bufferedAmount <= highWaterMark) break;
+      } else if (wsOpen) {
+        if (this.ws!.bufferedAmount <= highWaterMark) break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (this.manuallyClosed) return;
     if (this.dc && this.dc.readyState === "open") {
       try {
         this.dc.send(JSON.stringify(msg));
@@ -237,6 +258,10 @@ export class FlowConnection {
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) {
+        ws.close();
+        return;
+      }
       this.reconnectAttempts = 0;
       this.slowWakeWarned = false;
       this.startHeartbeat();
@@ -244,6 +269,7 @@ export class FlowConnection {
     };
 
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
       let msg: FlowMessage;
       try {
         msg = JSON.parse(ev.data);
@@ -254,6 +280,10 @@ export class FlowConnection {
     };
 
     ws.onclose = () => {
+      // A reconnect can replace this socket before the old one finishes its
+      // close handshake. Ignore stale lifecycle events so they cannot tear
+      // down the newly established signaling connection.
+      if (this.ws !== ws) return;
       this.stopHeartbeat();
       this.stopWaitingRetry();
       if (this.manuallyClosed) return;
@@ -263,6 +293,7 @@ export class FlowConnection {
     };
 
     ws.onerror = () => {
+      if (this.ws !== ws) return;
       this.events.onError?.("Signaling connection error.");
     };
   }
