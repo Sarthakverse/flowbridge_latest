@@ -123,6 +123,28 @@ export class FlowConnection {
      * as we're back to "connected" — see flushOutbox().
      */
     send(msg) {
+        return this.sendWithBackpressure(msg);
+    }
+    async sendWithBackpressure(msg) {
+        const highWaterMark = 4 * 1024 * 1024;
+        while (!this.manuallyClosed) {
+            const dcOpen = !!this.dc && this.dc.readyState === "open";
+            const wsOpen = !!this.ws && this.ws.readyState === WebSocket.OPEN;
+            if ((!dcOpen && !wsOpen) || this.transport === "none") {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                continue;
+            }
+            if (dcOpen) {
+                if (this.dc.bufferedAmount <= highWaterMark)
+                    break;
+            }
+            else if (wsOpen && this.ws.bufferedAmount <= highWaterMark) {
+                break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        if (this.manuallyClosed)
+            return;
         if (this.dc && this.dc.readyState === "open") {
             try {
                 this.dc.send(JSON.stringify(msg));
@@ -182,12 +204,18 @@ export class FlowConnection {
         const ws = new WebSocket(this.serverUrl);
         this.ws = ws;
         ws.onopen = () => {
+            if (this.ws !== ws) {
+                ws.close();
+                return;
+            }
             this.reconnectAttempts = 0;
             this.slowWakeWarned = false;
             this.startHeartbeat();
             onOpen();
         };
         ws.onmessage = (ev) => {
+            if (this.ws !== ws)
+                return;
             let msg;
             try {
                 msg = JSON.parse(ev.data);
@@ -198,6 +226,8 @@ export class FlowConnection {
             this.handleSignalingMessage(msg);
         };
         ws.onclose = () => {
+            if (this.ws !== ws)
+                return;
             this.stopHeartbeat();
             this.stopWaitingRetry();
             if (this.manuallyClosed)
@@ -207,6 +237,8 @@ export class FlowConnection {
             this.scheduleReconnect();
         };
         ws.onerror = () => {
+            if (this.ws !== ws)
+                return;
             this.events.onError?.("Signaling connection error.");
         };
     }

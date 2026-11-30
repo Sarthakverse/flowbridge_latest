@@ -66,7 +66,7 @@ export declare class FlowConnection {
      * the message is queued (not dropped) and replayed automatically as soon
      * as we're back to "connected" — see flushOutbox().
      */
-    send(msg: FlowMessage): void;
+    send(msg: FlowMessage): Promise<void>;
     private enqueue;
     private flushOutbox;
     getTransport(): TransportKind;

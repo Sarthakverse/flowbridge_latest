@@ -473,7 +473,7 @@ export class TransferSender {
       if (msg.type === "text:chunk" || msg.type === "file:chunk") {
         chunks.set(msg.index, msg.data);
       }
-      send(msg);
+      return send(msg);
     };
   }
 

@@ -1,5 +1,6 @@
 import type { AckMissingMessage, FlowMessage } from "./messages.js";
-export type SendFn = (msg: FlowMessage) => void;
+export type SendFn = (msg: FlowMessage) => void | Promise<void>;
+export declare const MAX_FILE_SIZE_BYTES: number;
 /**
  * Streams a large text string out as text:start / text:chunk* / text:end.
  * Never holds more than one chunk's worth of base64 string in flight beyond
@@ -72,7 +73,7 @@ export declare class TransferSender {
         name?: string;
     }, originId: string, send: SendFn, chunkSizeBytes?: number, onProgress?: (sent: number, total: number) => void): Promise<string>;
     /** Feed every inbound FlowMessage through here too; it only reacts to ack-missing messages. */
-    handleIncoming(msg: FlowMessage, send: SendFn): void;
+    handleIncoming(msg: FlowMessage, send: SendFn): Promise<void>;
     private tap;
     private sweep;
 }

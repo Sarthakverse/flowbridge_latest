@@ -1,4 +1,5 @@
-import { ChunkAssembler, base64ToBytes, bytesToBase64, getChunk, planChunks, sha256Hex, textToUtf8Bytes, utf8BytesToText, } from "./chunking.js";
+import { ChunkAssembler, DEFAULT_CHUNK_SIZE_BYTES, base64ToBytes, bytesToBase64, getChunk, planChunks, sha256Hex, textToUtf8Bytes, utf8BytesToText, } from "./chunking.js";
+export const MAX_FILE_SIZE_BYTES = 1024 * 1024 * 1024;
 function uuid() {
     if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
         return crypto.randomUUID();
@@ -28,7 +29,7 @@ export async function sendText(text, originId, send, chunkSizeBytes) {
         encoding: "utf-8",
         newline: "auto",
     };
-    send(start);
+    await send(start);
     for (let i = 0; i < plan.chunkCount; i++) {
         const chunk = getChunk(bytes, i, plan.chunkSizeBytes);
         const msg = {
@@ -40,7 +41,7 @@ export async function sendText(text, originId, send, chunkSizeBytes) {
             index: i,
             data: bytesToBase64(chunk),
         };
-        send(msg);
+        await send(msg);
     }
     const end = {
         type: "text:end",
@@ -49,14 +50,18 @@ export async function sendText(text, originId, send, chunkSizeBytes) {
         ts: Date.now(),
         transferId,
     };
-    send(end);
+    await send(end);
     return transferId;
 }
 /** Streams a File/Blob out as file:start / file:chunk* / file:end. */
 export async function sendFile(file, originId, send, chunkSizeBytes, onProgress) {
-    const buf = new Uint8Array(await file.arrayBuffer());
-    const hash = await sha256Hex(buf);
-    const plan = planChunks(buf.length, chunkSizeBytes);
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+        throw new Error("Files larger than 1 GB are not supported.");
+    }
+    let hashBuffer = new Uint8Array(await file.arrayBuffer());
+    const hash = await sha256Hex(hashBuffer);
+    hashBuffer = null;
+    const plan = planChunks(file.size, chunkSizeBytes);
     const transferId = uuid();
     const fileName = file.name ?? "file.bin";
     const mimeType = file.type || "application/octet-stream";
@@ -67,15 +72,16 @@ export async function sendFile(file, originId, send, chunkSizeBytes, onProgress)
         ts: Date.now(),
         transferId,
         fileName,
-        fileSize: buf.length,
+        fileSize: file.size,
         mimeType,
         contentHash: hash,
         chunkCount: plan.chunkCount,
         chunkSizeBytes: plan.chunkSizeBytes,
     };
-    send(start);
+    await send(start);
     for (let i = 0; i < plan.chunkCount; i++) {
-        const chunk = getChunk(buf, i, plan.chunkSizeBytes);
+        const start = i * plan.chunkSizeBytes;
+        const chunk = new Uint8Array(await file.slice(start, Math.min(start + plan.chunkSizeBytes, file.size)).arrayBuffer());
         const msg = {
             type: "file:chunk",
             messageId: uuid(),
@@ -85,8 +91,8 @@ export async function sendFile(file, originId, send, chunkSizeBytes, onProgress)
             index: i,
             data: bytesToBase64(chunk),
         };
-        send(msg);
-        onProgress?.(Math.min((i + 1) * plan.chunkSizeBytes, buf.length), buf.length);
+        await send(msg);
+        onProgress?.(Math.min((i + 1) * plan.chunkSizeBytes, file.size), file.size);
     }
     const end = {
         type: "file:end",
@@ -95,7 +101,7 @@ export async function sendFile(file, originId, send, chunkSizeBytes, onProgress)
         ts: Date.now(),
         transferId,
     };
-    send(end);
+    await send(end);
     return transferId;
 }
 // Retry tuning for chunk-loss recovery. Chunks most commonly go missing when
@@ -149,6 +155,8 @@ export class TransferReceiver {
                 break;
             }
             case "file:start": {
+                if (msg.fileSize < 0 || msg.fileSize > MAX_FILE_SIZE_BYTES || msg.chunkSizeBytes <= 0 || msg.chunkSizeBytes > 1024 * 1024 || msg.chunkCount < 1 || msg.chunkCount !== Math.max(1, Math.ceil(msg.fileSize / msg.chunkSizeBytes)))
+                    return;
                 this.files.set(msg.transferId, {
                     assembler: new ChunkAssembler(msg.fileSize, msg.chunkSizeBytes, msg.chunkCount),
                     contentHash: msg.contentHash,
@@ -301,13 +309,12 @@ export class TransferSender {
         return transferId;
     }
     async sendFile(file, originId, send, chunkSizeBytes, onProgress) {
-        const chunks = new Map();
-        const transferId = await sendFile(file, originId, this.tap(send, chunks), chunkSizeBytes, onProgress);
-        this.cache.set(transferId, { kind: "file", originId, chunks, createdAt: Date.now() });
+        const transferId = await sendFile(file, originId, send, chunkSizeBytes, onProgress);
+        this.cache.set(transferId, { kind: "file", originId, source: file, chunkSizeBytes: chunkSizeBytes ?? DEFAULT_CHUNK_SIZE_BYTES, createdAt: Date.now() });
         return transferId;
     }
     /** Feed every inbound FlowMessage through here too; it only reacts to ack-missing messages. */
-    handleIncoming(msg, send) {
+    async handleIncoming(msg, send) {
         if (msg.type !== "text:ack-missing" && msg.type !== "file:ack-missing")
             return;
         const ack = msg;
@@ -315,7 +322,12 @@ export class TransferSender {
         if (!entry)
             return; // we no longer have this transfer cached — nothing we can do
         for (const index of ack.missingIndices) {
-            const data = entry.chunks.get(index);
+            let data = entry.chunks?.get(index);
+            if (data === undefined && entry.kind === "file" && entry.source) {
+                const size = entry.chunkSizeBytes ?? DEFAULT_CHUNK_SIZE_BYTES;
+                const bytes = new Uint8Array(await entry.source.slice(index * size, (index + 1) * size).arrayBuffer());
+                data = bytesToBase64(bytes);
+            }
             if (data === undefined)
                 continue;
             if (entry.kind === "text") {
@@ -328,7 +340,7 @@ export class TransferSender {
                     index,
                     data,
                 };
-                send(chunk);
+                await send(chunk);
             }
             else {
                 const chunk = {
@@ -340,7 +352,7 @@ export class TransferSender {
                     index,
                     data,
                 };
-                send(chunk);
+                await send(chunk);
             }
         }
         // Re-send the end marker too, in case that (rather than a chunk) was
@@ -352,14 +364,14 @@ export class TransferSender {
             ts: Date.now(),
             transferId: ack.transferId,
         };
-        send(end);
+        await send(end);
     }
     tap(send, chunks) {
         return (msg) => {
             if (msg.type === "text:chunk" || msg.type === "file:chunk") {
                 chunks.set(msg.index, msg.data);
             }
-            send(msg);
+            return send(msg);
         };
     }
     sweep() {
