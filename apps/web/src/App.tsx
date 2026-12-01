@@ -11,6 +11,10 @@ import { FileTree } from "./components/FileTree";
 
 // Configure via .env: VITE_SIGNALING_URL=wss://your-server.example.com
 const SIGNALING_URL = import.meta.env.VITE_SIGNALING_URL || "ws://localhost:8787";
+const SIGNALING_CONFIGURATION_ERROR =
+  window.location.protocol === "https:" && SIGNALING_URL.startsWith("ws://")
+    ? "This secure page needs a secure pairing server. Set VITE_SIGNALING_URL to your relay's wss:// address."
+    : null;
 
 const SESSION_KEY = "flowbridge.pairedSession";
 const THEME_KEY = "flowbridge.theme";
@@ -145,10 +149,13 @@ export default function App() {
         setStatus(s);
         setTransport(t);
       },
-      onCode: (c) => setCode(c),
+      onCode: (c) => {
+        setError(null);
+        setCode(c);
+      },
       onPeer: (p) => setPeer(p),
       onMessage: (msg) => handleIncomingRef.current(msg),
-      onError: (m) => setError(m),
+      onError: (m) => setError(SIGNALING_CONFIGURATION_ERROR ?? m),
       onSession: (info) => saveSession(info),
     });
     connectionRef.current = conn;
@@ -181,15 +188,42 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const startHost = () => connectionRef.current?.hostPairing();
-  const startJoin = (codeToUse?: string) => connectionRef.current?.joinPairing(codeToUse ?? joinCode);
+  const startHost = () => {
+    setError(null);
+    setCode("");
+    setQrDataUrl(null);
+    if (SIGNALING_CONFIGURATION_ERROR) {
+      setError(SIGNALING_CONFIGURATION_ERROR);
+      return;
+    }
+    connectionRef.current?.hostPairing();
+  };
+  const startJoin = (codeToUse?: string) => {
+    setError(null);
+    if (SIGNALING_CONFIGURATION_ERROR) {
+      setError(SIGNALING_CONFIGURATION_ERROR);
+      return;
+    }
+    connectionRef.current?.joinPairing(codeToUse ?? joinCode);
+  };
 
   useEffect(() => {
     if (!code) {
       setQrDataUrl(null);
       return;
     }
-    generateQrDataUrl(code).then(setQrDataUrl);
+    let active = true;
+    setQrDataUrl(null);
+    generateQrDataUrl(code)
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setError("Could not generate the pairing QR code. You can still copy the code below.");
+      });
+    return () => {
+      active = false;
+    };
   }, [code]);
 
   useEffect(() => {
@@ -421,7 +455,11 @@ export default function App() {
             <>
               <p className="hero-subtitle">Scan this with the other device</p>
               <div className="qr-frame">
-                {qrDataUrl && <img src={qrDataUrl} alt="Pairing QR code" className="qr-image" />}
+                {qrDataUrl ? (
+                  <img src={qrDataUrl} alt="Pairing QR code" className="qr-image" />
+                ) : (
+                  <div className="qr-image qr-loading">Generating QR code…</div>
+                )}
               </div>
               <button className="code-chip" onClick={copyCode}>
                 <span className="code-text">{code}</span>
@@ -444,6 +482,13 @@ export default function App() {
               <p className="muted">Establishing secure connection…</p>
             </div>
           )}
+          {status === "waiting-for-code" && !code && (
+            <div className="connecting-row">
+              <span className="spinner" />
+              <p className="muted">Connecting to the pairing server to get a code…</p>
+            </div>
+          )}
+          {error && <p className="error">{error}</p>}
           {code && <p className="muted small">Code expires in 5 minutes.</p>}
           <button className="link-button" onClick={() => connectionRef.current?.close()}>
             Cancel

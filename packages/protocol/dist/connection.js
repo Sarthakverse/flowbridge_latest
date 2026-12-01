@@ -204,7 +204,16 @@ export class FlowConnection {
         }
     }
     connectSignaling(onOpen) {
-        const ws = new WebSocket(this.serverUrl);
+        let ws;
+        try {
+            ws = new WebSocket(this.serverUrl);
+        }
+        catch {
+            this.events.onError?.("Could not open the signaling connection. Check the server URL and page security.");
+            this.transport = "none";
+            this.setStatus("error");
+            return;
+        }
         this.ws = ws;
         ws.onopen = () => {
             if (this.ws !== ws) {

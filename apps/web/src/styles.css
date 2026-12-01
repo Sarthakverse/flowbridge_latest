@@ -232,6 +232,13 @@ body {
   box-shadow: 0 0 0 1px var(--border), 0 12px 32px rgba(34, 211, 238, 0.12);
 }
 .qr-image { width: 200px; height: 200px; display: block; }
+.qr-loading {
+  display: grid;
+  place-items: center;
+  color: #64748b;
+  font-size: 13px;
+  text-align: center;
+}
 
 .code-chip {
   display: inline-flex;
