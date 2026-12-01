@@ -58,6 +58,9 @@ export async function sendFile(file, originId, send, chunkSizeBytes, onProgress)
     if (file.size > MAX_FILE_SIZE_BYTES) {
         throw new Error("Files larger than 1 GB are not supported.");
     }
+    // WebCrypto hashes one complete buffer. Release it immediately afterward;
+    // chunks are then read from the original Blob on demand so a 1 GB send does
+    // not retain both a whole-file copy and the transport's encoded chunks.
     let hashBuffer = new Uint8Array(await file.arrayBuffer());
     const hash = await sha256Hex(hashBuffer);
     hashBuffer = null;
@@ -155,7 +158,12 @@ export class TransferReceiver {
                 break;
             }
             case "file:start": {
-                if (msg.fileSize < 0 || msg.fileSize > MAX_FILE_SIZE_BYTES || msg.chunkSizeBytes <= 0 || msg.chunkSizeBytes > 1024 * 1024 || msg.chunkCount < 1 || msg.chunkCount !== Math.max(1, Math.ceil(msg.fileSize / msg.chunkSizeBytes)))
+                if (msg.fileSize < 0 ||
+                    msg.fileSize > MAX_FILE_SIZE_BYTES ||
+                    msg.chunkSizeBytes <= 0 ||
+                    msg.chunkSizeBytes > 1024 * 1024 ||
+                    msg.chunkCount < 1 ||
+                    msg.chunkCount !== Math.max(1, Math.ceil(msg.fileSize / msg.chunkSizeBytes)))
                     return;
                 this.files.set(msg.transferId, {
                     assembler: new ChunkAssembler(msg.fileSize, msg.chunkSizeBytes, msg.chunkCount),
@@ -310,7 +318,13 @@ export class TransferSender {
     }
     async sendFile(file, originId, send, chunkSizeBytes, onProgress) {
         const transferId = await sendFile(file, originId, send, chunkSizeBytes, onProgress);
-        this.cache.set(transferId, { kind: "file", originId, source: file, chunkSizeBytes: chunkSizeBytes ?? DEFAULT_CHUNK_SIZE_BYTES, createdAt: Date.now() });
+        this.cache.set(transferId, {
+            kind: "file",
+            originId,
+            source: file,
+            chunkSizeBytes: chunkSizeBytes ?? DEFAULT_CHUNK_SIZE_BYTES,
+            createdAt: Date.now(),
+        });
         return transferId;
     }
     /** Feed every inbound FlowMessage through here too; it only reacts to ack-missing messages. */

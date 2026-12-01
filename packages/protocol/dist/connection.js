@@ -122,15 +122,17 @@ export class FlowConnection {
      * the message is queued (not dropped) and replayed automatically as soon
      * as we're back to "connected" — see flushOutbox().
      */
-    send(msg) {
-        return this.sendWithBackpressure(msg);
-    }
-    async sendWithBackpressure(msg) {
+    async send(msg) {
+        // Keep browser-managed transport queues bounded. A 1 GB file contains
+        // tens of thousands of chunks; pushing them synchronously can allocate
+        // gigabytes of queued JSON and cause mobile tabs to be killed.
         const highWaterMark = 4 * 1024 * 1024;
         while (!this.manuallyClosed) {
             const dcOpen = !!this.dc && this.dc.readyState === "open";
             const wsOpen = !!this.ws && this.ws.readyState === WebSocket.OPEN;
             if ((!dcOpen && !wsOpen) || this.transport === "none") {
+                // Pause the file producer through reconnects. It resumes from the
+                // next chunk after either P2P or relay is live, keeping memory bounded.
                 await new Promise((resolve) => setTimeout(resolve, 50));
                 continue;
             }
@@ -138,8 +140,9 @@ export class FlowConnection {
                 if (this.dc.bufferedAmount <= highWaterMark)
                     break;
             }
-            else if (wsOpen && this.ws.bufferedAmount <= highWaterMark) {
-                break;
+            else if (wsOpen) {
+                if (this.ws.bufferedAmount <= highWaterMark)
+                    break;
             }
             await new Promise((resolve) => setTimeout(resolve, 10));
         }
@@ -226,6 +229,9 @@ export class FlowConnection {
             this.handleSignalingMessage(msg);
         };
         ws.onclose = () => {
+            // A reconnect can replace this socket before the old one finishes its
+            // close handshake. Ignore stale lifecycle events so they cannot tear
+            // down the newly established signaling connection.
             if (this.ws !== ws)
                 return;
             this.stopHeartbeat();

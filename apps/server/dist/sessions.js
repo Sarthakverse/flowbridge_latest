@@ -115,6 +115,13 @@ export class SessionStore {
     removeSocket(room, deviceId) {
         room.sockets.delete(deviceId);
     }
+    /** Remove a socket only if it is still the room's active socket for that device. */
+    removeSocketIfCurrent(room, deviceId, socket) {
+        if (room.sockets.get(deviceId) !== socket)
+            return false;
+        room.sockets.delete(deviceId);
+        return true;
+    }
     otherSocket(room, selfDeviceId) {
         for (const [deviceId, sock] of room.sockets) {
             if (deviceId !== selfDeviceId)
